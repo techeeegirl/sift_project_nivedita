@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edit test · Sift</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <a class="brand" href="/"><span class="brand-mark">S</span><span>Sift</span></a>
+      <div class="row">
+        <span class="live-pill"><span class="live-dot"></span>Auto-sync</span>
+        <a id="back" class="button" href="/">← Dashboard</a>
+      </div>
+    </div>
+
+    <div id="message" class="hidden"></div>
+
+    <div id="content" class="hidden">
+      <div class="card elevated">
+        <div class="row between">
+          <div class="row">
+            <h2 style="margin:0">Test Status</h2>
+            <span id="status-badge" class="badge draft">draft</span>
+          </div>
+          <button id="publish" class="primary" type="button">Publish</button>
+        </div>
+        <div id="share" class="hidden" style="margin-top:14px">
+          <label for="public-url">Candidate link (share this with applicants)</label>
+          <div class="row">
+            <input id="public-url" class="grow" type="text" readonly>
+            <button id="copy-link" type="button">Copy link</button>
+            <a id="open-test" class="button primary" href="/" target="_blank" rel="noopener">Open test</a>
+          </div>
+        </div>
+        <p id="draft-hint" class="muted small" style="margin:12px 0 0">This test is a draft. Candidates cannot open it until you publish.</p>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Submissions</div>
+          <div id="stat-subs" class="stat-value">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Pass Rate</div>
+          <div id="stat-pass-rate" class="stat-value">—</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Pass Mark / Time</div>
+          <div id="stat-rules" class="stat-value" style="font-size:18px;margin-top:6px">—</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row between">
+          <h2 style="margin:0">Ranked Results</h2>
+          <button id="refresh" type="button">Refresh results</button>
+        </div>
+        <p id="results-summary" class="muted small" style="margin-top:8px"></p>
+        <div class="table-wrap">
+          <table id="results-table" class="hidden">
+            <thead>
+              <tr><th>Rank</th><th>Name</th><th>Email</th><th>Score</th><th>%</th><th>Result</th><th>Time</th><th>Submitted</th></tr>
+            </thead>
+            <tbody id="results-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card stack">
+        <h2>Test details</h2>
+        <div>
+          <label for="title">Title</label>
+          <input id="title" type="text" maxlength="140">
+        </div>
+        <div>
+          <label for="role">Role</label>
+          <input id="role" type="text" maxlength="140">
+        </div>
+        <div>
+          <label for="intro">Intro shown to candidates</label>
+          <textarea id="intro" rows="3" maxlength="2000"></textarea>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label for="time-limit">Time limit (minutes)</label>
+            <input id="time-limit" type="number" min="1" max="180">
+          </div>
+          <div class="grow">
+            <label for="pass-percent">Pass mark (%)</label>
+            <input id="pass-percent" type="number" min="0" max="100">
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row between" style="margin-bottom:12px">
+          <h2 style="margin:0">Questions</h2>
+          <button id="add-question" type="button">+ Add question</button>
+        </div>
+        <div id="questions"></div>
+      </div>
+
+      <div class="row between" style="margin-bottom:24px">
+        <div class="row">
+          <button id="save" class="primary" type="button">Save changes</button>
+          <span id="unsaved" class="muted small hidden">You have unsaved changes.</span>
+        </div>
+        <button id="delete" class="danger" type="button">Delete test</button>
+      </div>
+    </div>
+
+    <div class="footer">Powered by Sift · No AI runs inside this app</div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    (function () {
+      const path = location.pathname.split("/");
+      const token = path[2];
+      const id = path[4];
+      const apiUrl = "/api/w/" + token + "/assessments/" + id;
+      const dashboardUrl = "/w/" + token;
+
+      let a = null;
+      let publicUrl = "";
+      let submissions = [];
+      let dirty = false;
+      let lastUpdatedAt = "";
+
+      const $ = function (elementId) { return document.getElementById(elementId); };
+      $("back").href = dashboardUrl;
+
+      function setDirty(value) {
+        dirty = value;
+        $("unsaved").classList.toggle("hidden", !value);
+      }
+
+      function renderDetails() {
+        $("title").value = a.title;
+        $("role").value = a.role || "";
+        $("intro").value = a.intro || "";
+        $("time-limit").value = a.time_limit_minutes;
+        $("pass-percent").value = a.pass_percent;
+        $("stat-rules").textContent = a.pass_percent + "% · " + a.time_limit_minutes + " min";
+      }
+      [["title", "title"], ["role", "role"], ["intro", "intro"], ["time-limit", "time_limit_minutes"], ["pass-percent", "pass_percent"]]
+        .forEach(function (pair) {
+          $(pair[0]).addEventListener("input", function () {
+            a[pair[1]] = this.value;
+            setDirty(true);
+          });
+        });
+
+      function renderStatus() {
+        const live = a.status === "published";
+        $("status-badge").className = "badge " + a.status;
+        $("status-badge").textContent = a.status;
+        $("publish").textContent = live ? "Unpublish" : "Publish";
+        $("publish").className = live ? "" : "primary";
+        $("share").classList.toggle("hidden", !live);
+        $("draft-hint").classList.toggle("hidden", live);
+        $("public-url").value = publicUrl;
+        $("open-test").href = publicUrl;
+      }
+
+      function move(index, delta) {
+        const target = index + delta;
+        if (target < 0 || target >= a.questions.length) return;
+        const q = a.questions.splice(index, 1)[0];
+        a.questions.splice(target, 0, q);
+        setDirty(true);
+        renderQuestions();
+      }
+
+      function questionNode(q, index) {
+        const typeSelect = el("select", {
+          "aria-label": "Question type",
+          value: q.type,
+          onchange: function () {
+            q.type = this.value;
+            if (q.type === "mcq" && (!Array.isArray(q.options) || q.options.length < 2)) {
+              q.options = ["Option A", "Option B"];
+              q.correctIndex = 0;
+              q.points = 1;
+            }
+            setDirty(true);
+            renderQuestions();
+          },
+        }, [
+          el("option", { value: "mcq", text: "Multiple choice" }),
+          el("option", { value: "text", text: "Free text" }),
+        ]);
+
+        const head = el("div", { class: "question-head" }, [
+          el("strong", { text: "Question " + (index + 1) }),
+          el("div", { class: "row" }, [
+            typeSelect,
+            el("button", { class: "tiny", type: "button", text: "Up", disabled: index === 0, onclick: function () { move(index, -1); } }),
+            el("button", { class: "tiny", type: "button", text: "Down", disabled: index === a.questions.length - 1, onclick: function () { move(index, 1); } }),
+            el("button", {
+              class: "tiny danger", type: "button", text: "Delete",
+              onclick: function () {
+                if (a.questions.length <= 1) {
+                  showMessage("message", "A test needs at least one question.", "error");
+                  return;
+                }
+                a.questions.splice(index, 1);
+                setDirty(true);
+                renderQuestions();
+              },
+            }),
+          ]),
+        ]);
+
+        const prompt = el("textarea", {
+          rows: "2", "aria-label": "Question text", placeholder: "Type the question", value: q.prompt,
+          oninput: function () { q.prompt = this.value; setDirty(true); },
+        });
+
+        const body = [head, prompt];
+
+        if (q.type === "mcq") {
+          body.push(el("div", { class: "muted small", style: "margin:10px 0 6px", text: "Options (select the correct answer):" }));
+          q.options.forEach(function (option, j) {
+            body.push(el("div", { class: "option-row" }, [
+              el("input", {
+                type: "radio", name: "correct-" + index, "aria-label": "Mark option " + (j + 1) + " as correct",
+                checked: Number(q.correctIndex) === j,
+                onchange: function () { q.correctIndex = j; setDirty(true); },
+              }),
+              el("input", {
+                type: "text", "aria-label": "Option " + (j + 1), value: option,
+                oninput: function () { q.options[j] = this.value; setDirty(true); },
+              }),
+              el("button", {
+                class: "tiny", type: "button", text: "Remove", disabled: q.options.length <= 2,
+                onclick: function () {
+                  q.options.splice(j, 1);
+                  if (Number(q.correctIndex) === j) q.correctIndex = 0;
+                  else if (Number(q.correctIndex) > j) q.correctIndex = Number(q.correctIndex) - 1;
+                  setDirty(true);
+                  renderQuestions();
+                },
+              }),
+            ]));
+          });
+          body.push(el("div", { class: "row", style: "margin-top:8px" }, [
+            el("button", {
+              class: "tiny", type: "button", text: "+ Add option", disabled: q.options.length >= 6,
+              onclick: function () {
+                q.options.push("New option");
+                setDirty(true);
+                renderQuestions();
+              },
+            }),
+            el("label", { style: "margin:0", text: "Points" }),
+            el("input", {
+              type: "number", min: "1", max: "100", style: "width:90px", "aria-label": "Points", value: q.points,
+              oninput: function () { q.points = this.value; setDirty(true); },
+            }),
+          ]));
+        } else {
+          body.push(el("div", { class: "muted small", style: "margin-top:8px", text: "Free-text response: candidates type an answer for human or Claude review (not auto-scored)." }));
+        }
+
+        return el("div", { class: "question" }, body);
+      }
+
+      function renderQuestions() {
+        const box = $("questions");
+        box.textContent = "";
+        a.questions.forEach(function (q, i) {
+          box.appendChild(questionNode(q, i));
+        });
+      }
+
+      $("add-question").addEventListener("click", function () {
+        a.questions.push({ type: "mcq", prompt: "", options: ["Option A", "Option B"], correctIndex: 0, points: 1 });
+        setDirty(true);
+        renderQuestions();
+      });
+
+      function payload() {
+        return {
+          title: a.title,
+          role: a.role || "",
+          intro: a.intro || "",
+          time_limit_minutes: Number(a.time_limit_minutes),
+          pass_percent: Number(a.pass_percent),
+          questions: a.questions.map(function (q) {
+            if (q.type === "text") return { id: q.id, type: "text", prompt: q.prompt };
+            return { id: q.id, type: "mcq", prompt: q.prompt, options: q.options, correctIndex: Number(q.correctIndex), points: Number(q.points) };
+          }),
+        };
+      }
+
+      function apply(data) {
+        a = data.assessment;
+        publicUrl = data.public_url;
+        lastUpdatedAt = a.updated_at + "|" + a.status;
+        setDirty(false);
+        renderDetails();
+        renderStatus();
+        renderQuestions();
+      }
+
+      async function save() {
+        try {
+          apply(await api("PUT", apiUrl, payload()));
+          showMessage("message", "Saved.", "success");
+          return true;
+        } catch (e) {
+          showMessage("message", e.message, "error");
+          window.scrollTo(0, 0);
+          return false;
+        }
+      }
+      $("save").addEventListener("click", save);
+
+      $("publish").addEventListener("click", async function () {
+        if (dirty && !(await save())) return;
+        const next = a.status === "published" ? "draft" : "published";
+        try {
+          apply(await api("PUT", apiUrl, { status: next }));
+          showMessage("message", next === "published" ? "Published. Share the candidate link." : "Unpublished. The candidate link is closed.", "success");
+        } catch (e) {
+          showMessage("message", e.message, "error");
+        }
+      });
+
+      $("copy-link").addEventListener("click", function () {
+        copyText(publicUrl, this);
+      });
+
+      function renderResults() {
+        const body = $("results-body");
+        body.textContent = "";
+        $("stat-subs").textContent = String(submissions.length);
+        $("results-table").classList.toggle("hidden", submissions.length === 0);
+        if (submissions.length === 0) {
+          $("stat-pass-rate").textContent = "—";
+          $("results-summary").textContent = "No submissions yet. Publish the test and share the candidate link.";
+          return;
+        }
+        const passed = submissions.filter(function (s) { return s.passed; }).length;
+        const rate = Math.round((passed / submissions.length) * 100) + "%";
+        $("stat-pass-rate").textContent = rate;
+        $("results-summary").textContent = submissions.length + " submission" + (submissions.length === 1 ? "" : "s") +
+          " · " + rate + " passed · ranked best-first. Click any row to read free-text answers.";
+
+        const textQuestions = a.questions.filter(function (q) { return q.type === "text"; });
+        submissions.forEach(function (s, i) {
+          const detailCell = el("td", { class: "detail", colspan: "8" });
+          if (textQuestions.length === 0) {
+            detailCell.appendChild(el("div", { class: "muted small", text: "This test has no free-text questions." }));
+          }
+          textQuestions.forEach(function (q) {
+            detailCell.appendChild(el("div", { style: "margin-bottom:10px" }, [
+              el("div", { class: "small", style: "font-weight:700;margin-bottom:4px", text: q.prompt }),
+              el("div", { style: "white-space:pre-wrap", text: (s.answers && s.answers[q.id]) || "(no answer)" }),
+            ]));
+          });
+          const detailRow = el("tr", { class: "hidden" }, [detailCell]);
+          const row = el("tr", {
+            class: "clickable",
+            onclick: function () { detailRow.classList.toggle("hidden"); },
+          }, [
+            el("td", { text: "#" + (i + 1) }),
+            el("td", { style: "font-weight:600", text: s.candidate_name }),
+            el("td", { text: s.candidate_email }),
+            el("td", { text: s.score + "/" + s.max_score }),
+            el("td", { style: "font-weight:700", text: s.percent + "%" }),
+            el("td", {}, [el("span", { class: "badge " + (s.passed ? "pass" : "fail"), text: s.passed ? "Pass" : "Fail" })]),
+            el("td", { text: formatDuration(s.duration_seconds) }),
+            el("td", { text: formatDate(s.submitted_at) }),
+          ]);
+          body.appendChild(row);
+          body.appendChild(detailRow);
+        });
+      }
+
+      async function pollUpdates() {
+        try {
+          const data = await api("GET", apiUrl);
+          submissions = data.submissions;
+          renderResults();
+          const sig = data.assessment.updated_at + "|" + data.assessment.status;
+          if (!dirty && sig !== lastUpdatedAt) {
+            apply(data);
+            document.title = a.title + " · Sift";
+            showMessage("message", "Synced latest changes from server / Claude.", "success");
+          }
+        } catch (e) {}
+      }
+
+      $("refresh").addEventListener("click", async function () {
+        try {
+          const data = await api("GET", apiUrl);
+          submissions = data.submissions;
+          renderResults();
+          if (!dirty) apply(data);
+        } catch (e) {
+          showMessage("message", e.message, "error");
+        }
+      });
+
+      $("delete").addEventListener("click", async function () {
+        if (!confirm("Delete this test and all its results? This cannot be undone.")) return;
+        try {
+          await api("DELETE", apiUrl);
+          setDirty(false);
+          location.href = dashboardUrl;
+        } catch (e) {
+          showMessage("message", e.message, "error");
+        }
+      });
+
+      window.addEventListener("beforeunload", function (event) {
+        if (!dirty) return;
+        event.preventDefault();
+        event.returnValue = "";
+      });
+
+      (async function () {
+        try {
+          const data = await api("GET", apiUrl);
+          submissions = data.submissions;
+          apply(data);
+          renderResults();
+          document.title = a.title + " · Sift";
+          $("content").classList.remove("hidden");
+          setInterval(pollUpdates, 5000);
+        } catch (e) {
+          showMessage("message", e.status === 404 ? "Test not found. It may have been deleted." : e.message, "error");
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>
