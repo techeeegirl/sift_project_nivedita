@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workspace · Sift</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="brand-wrap">
+        <a class="brand" href="/"><span class="brand-mark">S</span><span>Sift</span></a>
+        <span id="workspace-name" class="badge accent"></span>
+      </div>
+      <span class="live-pill" title="Dashboard polls every 3 seconds for tests created or updated by Claude"><span class="live-dot"></span>Live MCP Sync</span>
+    </div>
+
+    <div id="message" class="hidden"></div>
+
+    <div id="content" class="hidden">
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Total Tests</div>
+          <div id="stat-tests" class="stat-value">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Published Live</div>
+          <div id="stat-live" class="stat-value">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Candidate Submissions</div>
+          <div id="stat-subs" class="stat-value">0</div>
+        </div>
+      </div>
+
+      <div class="card elevated">
+        <div class="row between" style="margin-bottom:8px">
+          <h2 style="margin:0">Connect to Claude (MCP)</h2>
+          <span class="badge draft">Streamable HTTP</span>
+        </div>
+        <label for="mcp-url">Your private MCP address</label>
+        <div class="row">
+          <input id="mcp-url" class="grow" type="text" readonly>
+          <button id="copy-mcp" class="primary" type="button">Copy MCP URL</button>
+        </div>
+        <ol class="plain small" style="margin-top:12px">
+          <li>In <strong>claude.ai</strong>, open <strong>Settings</strong> → <strong>Connectors</strong> → <strong>Add custom connector</strong>.</li>
+          <li>Name it <strong>Sift</strong>, paste the MCP address above (leave OAuth fields blank), and click <strong>Add</strong>.</li>
+          <li>In a new chat, switch <strong>Sift</strong> on in the tools menu and ask Claude to create a screening test.</li>
+        </ol>
+        <p class="muted small" style="margin:0">Keep this URL private — anyone with it can read or edit this workspace.</p>
+      </div>
+
+      <div class="row between" style="margin:24px 0 12px">
+        <h2 style="margin:0">Your screening tests</h2>
+        <button id="new-test" type="button">+ New blank test</button>
+      </div>
+
+      <div id="empty" class="card hidden">
+        <h3>No tests yet</h3>
+        <p class="muted">Connect Claude using the steps above, then paste this into a Claude chat:</p>
+        <div class="prompt-box">Create a screening test in Sift for a Customer Support Associate. 8 multiple-choice questions and 1 free-text question, 12 minutes, pass mark 65%.</div>
+        <p class="muted small" style="margin-top:12px">Your draft test will appear here automatically within seconds.</p>
+      </div>
+
+      <div id="list"></div>
+    </div>
+
+    <div class="footer">Powered by Sift · No AI runs inside this app</div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    (function () {
+      const token = location.pathname.split("/")[2];
+      let knownIds = null;
+      let lastSignature = "";
+
+      try {
+        localStorage.setItem("sift_token", token);
+      } catch (e) {}
+
+      function card(a, isNew) {
+        const actions = [el("a", { class: "button primary", href: "/w/" + token + "/a/" + a.id, text: "Open & Edit" })];
+        const parts = [
+          el("div", { class: "row between" }, [
+            el("div", { class: "grow" }, [
+              el("h3", { text: a.title }),
+              el("div", { class: "muted small", text: a.role || "No role specified" }),
+            ]),
+            el("span", { class: "badge " + a.status, text: a.status }),
+          ]),
+          el("div", {
+            class: "muted small",
+            style: "margin:10px 0 14px",
+            text: a.questions.length + " question" + (a.questions.length === 1 ? "" : "s") + " · " +
+              a.submission_count + " submission" + (a.submission_count === 1 ? "" : "s") + " · " +
+              a.time_limit_minutes + " min · pass mark " + a.pass_percent + "%",
+          }),
+        ];
+        if (a.status === "published") {
+          const copy = el("button", { type: "button", text: "Copy candidate link" });
+          copy.addEventListener("click", function () {
+            copyText(a.public_url, copy);
+          });
+          const open = el("a", { class: "button", href: a.public_url, target: "_blank", rel: "noopener", text: "Preview test" });
+          actions.push(copy, open);
+        }
+        parts.push(el("div", { class: "row" }, actions));
+        return el("div", { class: "card" + (isNew ? " flash" : ""), "data-id": a.id }, parts);
+      }
+
+      function render(data) {
+        document.getElementById("workspace-name").textContent = data.workspace.name;
+        document.title = data.workspace.name + " · Sift";
+        document.getElementById("mcp-url").value = data.mcp_url;
+        document.getElementById("content").classList.remove("hidden");
+
+        const totalSubs = data.assessments.reduce(function (acc, a) { return acc + (a.submission_count || 0); }, 0);
+        const liveCount = data.assessments.filter(function (a) { return a.status === "published"; }).length;
+        document.getElementById("stat-tests").textContent = String(data.assessments.length);
+        document.getElementById("stat-live").textContent = String(liveCount);
+        document.getElementById("stat-subs").textContent = String(totalSubs);
+
+        const signature = JSON.stringify(data.assessments.map(function (a) {
+          return [a.id, a.title, a.role, a.status, a.questions.length, a.submission_count, a.time_limit_minutes, a.pass_percent, a.updated_at];
+        }));
+        if (signature === lastSignature) return;
+        lastSignature = signature;
+
+        const list = document.getElementById("list");
+        list.textContent = "";
+        const seen = knownIds;
+        for (const a of data.assessments) {
+          list.appendChild(card(a, seen !== null && !seen.has(a.id)));
+        }
+        knownIds = new Set(data.assessments.map(function (a) { return a.id; }));
+        document.getElementById("empty").classList.toggle("hidden", data.assessments.length > 0);
+      }
+
+      async function load(first) {
+        try {
+          render(await api("GET", "/api/w/" + token));
+          showMessage("message", "");
+        } catch (e) {
+          if (first) {
+            showMessage("message", e.status === 404 ? "Workspace not found. Check the link, or create a new workspace on the home page." : e.message, "error");
+          }
+        }
+      }
+
+      document.getElementById("copy-mcp").addEventListener("click", function () {
+        copyText(document.getElementById("mcp-url").value, this);
+      });
+
+      document.getElementById("new-test").addEventListener("click", async function () {
+        try {
+          const data = await api("POST", "/api/w/" + token + "/assessments", { title: "Untitled test" });
+          location.href = "/w/" + token + "/a/" + data.assessment.id;
+        } catch (e) {
+          showMessage("message", e.message, "error");
+        }
+      });
+
+      load(true);
+      setInterval(function () { load(false); }, 3000);
+    })();
+  </script>
+</body>
+</html>
